@@ -4,12 +4,12 @@ on:
   schedule:
     - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
-    inputs:
-      force:
-        description: Allow replacing divergent target main using an explicit lease
-        type: boolean
-        default: false
-        required: false
+
+env:
+  GIT_AUTHOR_NAME: Atimars-Index Bot
+  GIT_COMMITTER_NAME: Atimars-Index Bot
+  GIT_AUTHOR_EMAIL: bot@users.noreply.github.com
+  GIT_COMMITTER_EMAIL: bot@users.noreply.github.com
 
 permissions: {}
 concurrency:
@@ -44,8 +44,6 @@ jobs:
 
       - name: Mirror only main
         shell: bash
-        env:
-          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
         run: |
           set -euo pipefail
           source_repo=git@github.com:nsguinn/atimars-index.git
@@ -54,40 +52,32 @@ jobs:
           ssh_cmd='ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$RUNNER_TEMP/mirror-ssh/known_hosts"'
           source_ssh="$ssh_cmd"' -i "$RUNNER_TEMP/mirror-ssh/source"'
           target_ssh="$ssh_cmd"' -i "$RUNNER_TEMP/mirror-ssh/target"'
-          source_line=$(GIT_SSH_COMMAND="$source_ssh" git ls-remote --refs "$source_repo" "$ref")
-          target_line=$(GIT_SSH_COMMAND="$target_ssh" git ls-remote --refs "$target_repo" "$ref")
-          upstream=${source_line%%$'\t'*}
-          current=${target_line%%$'\t'*}
-          printf 'Source main %s\nTarget main %s\n' "${upstream:-<absent>}" "${current:-<absent>}"
-          if [[ -z $upstream ]]; then
-            echo '::error::Source main is missing.'
-            exit 1
-          fi
-          if [[ $current == "$upstream" ]]; then
-            echo 'Already in sync.'
-            exit 0
-          fi
-
           git init --bare work.git
           cd work.git
-          GIT_SSH_COMMAND="$source_ssh" git fetch --no-tags "$source_repo" "+$ref:$ref"
-          fetched=$(git rev-parse "$ref")
-          if [[ $fetched != "$upstream" ]]; then
-            echo "::error::Source main changed to $fetched during fetch. Retry with fresh SHAs."
-            exit 1
-          fi
+          GIT_SSH_COMMAND="$source_ssh" git fetch --quiet --depth 1 --no-tags \
+            "$source_repo" "$ref:refs/upstream/main"
+          tree=$(git rev-parse 'refs/upstream/main^{tree}')
 
           export GIT_SSH_COMMAND="$target_ssh"
-          options=()
-          if [[ $FORCE == true && -n $current ]]; then
-            options+=("--force-with-lease=$ref:$current")
-          fi
-          if ! git push --porcelain "${options[@]}" "$target_repo" "$ref:$ref" 2>&1 | tee push.log; then
-            if grep -Eq 'non-fast-forward|fetch first|stale info' push.log; then
-              echo '::error::Target main diverged or changed. Review both histories. For a confirmed upstream rewrite, dispatch manually with force enabled.'
-            else
-              echo '::error::Mirror push failed. Check the write key, rulesets and Git output.'
+          remote=$(git ls-remote --refs "$target_repo" "$ref")
+          parent=()
+          if [[ -n $remote ]]; then
+            git fetch --quiet --depth 1 --no-tags "$target_repo" "$ref:refs/target/main"
+            if [[ $(git log -1 --format=%ae refs/target/main) != "$GIT_AUTHOR_EMAIL" ]]; then
+              echo '::error::Target main is not a bot snapshot. Check for old upstream history before syncing.'
+              exit 1
             fi
+            target_tree=$(git rev-parse 'refs/target/main^{tree}')
+            if [[ $tree == "$target_tree" ]]; then
+              echo 'Already in sync'
+              exit 0
+            fi
+            parent=(-p refs/target/main)
+          fi
+
+          snapshot=$(git commit-tree "$tree" "${parent[@]}" -m "Sync with upstream")
+          if ! git push "$target_repo" "$snapshot:$ref"; then
+            echo '::error::Snapshot push failed. Someone may have changed target main. Check its history and write access before retrying.'
             exit 1
           fi
 
@@ -99,7 +89,7 @@ jobs:
           rm -f -- "$RUNNER_TEMP"/mirror-ssh/{source,target,known_hosts}
 
       - name: Keep the scheduled workflow enabled
-        if: always()
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

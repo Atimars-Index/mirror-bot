@@ -1,11 +1,17 @@
 # mirror-bot
 
-Every 15 minutes this public control repo checks both main SHAs. When they
-differ, it copies the full Git history reachable from
-`nsguinn/atimars-index` main to `Atimars-Index/atimars-index` main.
-The bot copies no other branches, tags,
-issues or releases. It never deletes stray refs. Target Actions must stay disabled
-so copied workflows cannot run.
+Every 15 minutes the bot fetches only the tips of `nsguinn/atimars-index`
+and `Atimars-Index/atimars-index` main. It compares Git tree IDs, which cover
+tracked file contents, names and modes. Identical trees produce no commit.
+For a changed tree, the bot creates one **Sync with upstream** commit as
+Atimars-Index Bot. The first snapshot has no parent. Each later snapshot
+has just the previous target tip as its parent, even after an upstream rewrite.
+
+Upstream commit IDs, authors and messages stay out of snapshot metadata.
+Files are copied unchanged, including any sensitive information in them.
+Target Actions must stay disabled so copied workflows cannot run. The bot
+never force-pushes or deletes stray refs. If a push fails, inspect target
+main and write access before retrying.
 
 The public bot keeps scheduled runs off the private Actions minutes quota.
 Only the schedule and manual dispatch trigger it, so fork PR approval settings
@@ -19,7 +25,7 @@ disabled workflow cannot restart itself.
 Setup and verification default to `--visibility private` for the target.
 GitHub Free does not enforce rulesets on private repositories, so both scripts
 skip them during this phase. Restrict target write access to the bot wherever
-possible. The public bot's logs show the repository names and main SHAs.
+possible. Treat the bot's workflow logs as public.
 
 **Setup makes an existing private mirror-bot public.** Review its history
 and workflow logs for sensitive information before running setup.
@@ -36,7 +42,7 @@ and workflow logs for sensitive information before running setup.
    holds the target write key. Keep it the only write key. Restrict control repo write access.
 4. Once the key is installed, run `gh workflow run mirror.yml --repo Atimars-Index/mirror-bot`
    or select the following in the bot's Actions tab.
-   **Mirror main → Run workflow** on main. Leave **force** unchecked.
+   **Mirror main → Run workflow** on main.
    Run `scripts/verify.sh` with local SSH access to both repos after it finishes.
 
 ## Make the mirror public
@@ -51,17 +57,23 @@ skips rulesets by name on reruns.
 Keep passing `--visibility public` to both scripts after publication, including
 during key rotation. Setup refuses to turn a public target private.
 
-## Upstream rewrites
+## Recreated target
 
-Scheduled pushes only fast-forward. If a push fails, review both SHAs and
-confirm the rewrite with the source owner. Run the workflow manually with
-**force** checked to replace target main. The lease pins the target SHA read
-during that run. If it changes before the push, review again. Never push to the target by hand.
+Start snapshot mode with an empty target. If the old mirror contains upstream
+commits, recreate it empty before syncing. The bot checks the latest author
+email before extending main. This check cannot certify older history.
+
+With the workflow paused, rerun setup for the desired visibility. When
+`mirror-target-write` is missing and `SOURCE_DEPLOY_KEY` exists, setup creates
+only a target write key and replaces `MIRROR_DEPLOY_KEY`. The source secret,
+public variable and nsguinn's installed key stay unchanged. Check that target
+Actions are disabled, re-enable the bot, dispatch it and run verification.
+Verification checks the trees, latest bot author email, branches and tags.
 
 ## Rotate both keys
 
-Disable the workflow and let active runs finish. Check that it is still disabled
-after the last keepalive step and disable it again if necessary. Have nsguinn
+Disable the workflow and cancel active runs. Cancelled runs skip the keepalive.
+Confirm the workflow is disabled. Have nsguinn
 remove the old source key. Remove the target deploy key `mirror-target-write`
 and both bot secrets, including any partial setup. Rerun setup, which replaces
 the public variable. Have nsguinn install the new read-only key, re-enable

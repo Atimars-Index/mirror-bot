@@ -94,10 +94,12 @@ secret_list=(secret list --repo "$bot" --json name --jq '.[].name')
 if "$dry"; then
   call "${key_list[@]}"
   call "${secret_list[@]}"
+  echo 'Recreated target with existing source secret and missing write key: generate only mirror-target-write'
   call api -X POST "repos/$target/keys" -f title=mirror-target-write -F key=@TARGET.pub -F read_only=false --silent
+  call secret set MIRROR_DEPLOY_KEY --repo "$bot"
+  echo 'Fresh install also generates mirror-source-read and sets the following'
   call variable set SOURCE_PUBLIC_KEY --repo "$bot" --body PUBLIC_KEY
   call secret set SOURCE_DEPLOY_KEY --repo "$bot"
-  call secret set MIRROR_DEPLOY_KEY --repo "$bot"
   exit 0
 fi
 
@@ -110,25 +112,33 @@ cleanup() {
     rm -rf -- "$tmp"
   fi
 }
-if [[ -n $keys ]] || grep -Eq '^(SOURCE|MIRROR)_DEPLOY_KEY$' <<< "$secrets"; then
-  [[ $keys == false ]] && grep -Fxq SOURCE_DEPLOY_KEY <<< "$secrets" &&
-    grep -Fxq MIRROR_DEPLOY_KEY <<< "$secrets" ||
-    die 'Incomplete or duplicate credentials. Review and rotate as described in README.md.'
+has_source=false
+if grep -Fxq SOURCE_DEPLOY_KEY <<< "$secrets"; then
+  has_source=true
   public=$(gh variable get SOURCE_PUBLIC_KEY --repo "$bot")
+elif [[ -n $keys ]] || grep -Fxq MIRROR_DEPLOY_KEY <<< "$secrets"; then
+  die 'Missing source credentials. Review and rotate as described in README.md.'
+fi
+
+if [[ -n $keys ]]; then
+  [[ $keys == false ]] && grep -Fxq MIRROR_DEPLOY_KEY <<< "$secrets" ||
+    die 'Check the target write key and secret before retrying.'
 else
   # Ignore TMPDIR so it cannot redirect private keys into the checkout.
   trap cleanup EXIT
   trap 'exit 1' HUP INT TERM
   tmp=$(mktemp -d /tmp/mirror-bot.XXXXXXXX)
   chmod 700 "$tmp"
-  ssh-keygen -q -t ed25519 -N '' -C mirror-source-read -f "$tmp/source"
+  if ! "$has_source"; then
+    ssh-keygen -q -t ed25519 -N '' -C mirror-source-read -f "$tmp/source"
+    public=$(<"$tmp/source.pub")
+    gh variable set SOURCE_PUBLIC_KEY --repo "$bot" --body "$public"
+    gh secret set SOURCE_DEPLOY_KEY --repo "$bot" < "$tmp/source"
+  fi
   ssh-keygen -q -t ed25519 -N '' -C mirror-target-write -f "$tmp/target"
-  public=$(<"$tmp/source.pub")
   # Typed fields send JSON booleans and read the public key from disk.
   gh api -X POST "repos/$target/keys" -f title=mirror-target-write \
     -F key=@"$tmp/target.pub" -F read_only=false --silent
-  gh variable set SOURCE_PUBLIC_KEY --repo "$bot" --body "$public"
-  gh secret set SOURCE_DEPLOY_KEY --repo "$bot" < "$tmp/source"
   gh secret set MIRROR_DEPLOY_KEY --repo "$bot" < "$tmp/target"
 fi
 [[ $public =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+\ mirror-source-read$ ]] || die 'Invalid public key variable.'
@@ -137,6 +147,6 @@ cat <<'STEPS'
 
 Next steps
 1. Push this repo's main branch to git@github.com:Atimars-Index/mirror-bot.git
-2. Send the public key above to nsguinn for nsguinn/atimars-index. Leave Allow write access unchecked.
+2. If not already installed, send the public key above to nsguinn for nsguinn/atimars-index. Leave Allow write access unchecked.
 3. Once the key is installed, run gh workflow run mirror.yml --repo Atimars-Index/mirror-bot
 STEPS

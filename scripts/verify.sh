@@ -48,11 +48,23 @@ else
   done
 fi
 
-source_ref=$(git ls-remote --refs git@github.com:nsguinn/atimars-index.git refs/heads/main)
-target_refs=$(git ls-remote --refs "git@github.com:$target.git" 'refs/heads/*' 'refs/tags/*')
-printf 'Source main %s\nTarget branches and tags\n%s\n' "${source_ref:-absent}" "${target_refs:-absent}"
-[[ -n $source_ref && $source_ref == "$target_refs" ]] ||
-  fail 'Expected only main at the upstream SHA'
+target_url="git@github.com:$target.git"
+target_refs=$(git ls-remote --refs "$target_url" 'refs/heads/*' 'refs/tags/*')
+[[ $target_refs =~ ^[0-9a-f]+$'\t'refs/heads/main$ ]] ||
+  fail 'Expected only main and no tags'
+
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+git init --quiet --bare "$tmp"
+git -C "$tmp" fetch --quiet --depth 1 --no-tags git@github.com:nsguinn/atimars-index.git \
+  refs/heads/main:refs/upstream/main
+git -C "$tmp" fetch --quiet --depth 1 --no-tags "$target_url" refs/heads/main:refs/target/main
+source_tree=$(git -C "$tmp" rev-parse 'refs/upstream/main^{tree}')
+target_tree=$(git -C "$tmp" rev-parse 'refs/target/main^{tree}')
+printf 'Source tree %s\nTarget tree %s\n' "$source_tree" "$target_tree"
+[[ $source_tree == "$target_tree" ]] || fail 'Snapshot files differ from upstream main'
+author=$(gh api "repos/$target/commits/main" --jq .commit.author.email)
+[[ $author == bot@users.noreply.github.com ]] || fail 'Expected the bot as main author'
 
 last=$(gh run list --repo "$bot" --workflow mirror.yml --limit 1 --json status,conclusion,url)
 jq -r 'if length == 0 then "No mirror runs" else .[0] | "Latest run \(.status) \(.conclusion) \(.url)" end' <<< "$last"
