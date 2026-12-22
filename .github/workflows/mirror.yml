@@ -1,0 +1,86 @@
+name: Mirror main
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Allow replacing divergent target main using an explicit lease
+        type: boolean
+        default: false
+        required: false
+
+permissions: {}
+concurrency:
+  group: mirror-main
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prepare deploy keys and pinned GitHub hosts
+        shell: bash
+        env:
+          SOURCE_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          MIRROR_KEY: ${{ secrets.MIRROR_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          mkdir mirror-ssh
+          cd mirror-ssh
+          printf '%s\n' "${SOURCE_KEY:?Missing SOURCE_DEPLOY_KEY}" > source
+          printf '%s\n' "${MIRROR_KEY:?Missing MIRROR_DEPLOY_KEY}" > target
+          chmod 600 source target
+          cat > known_hosts <<'HOSTS'
+          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
+          github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
+          HOSTS
+
+      - name: Mirror only main
+        shell: bash
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+        run: |
+          set -euo pipefail
+          source_repo=git@github.com:nsguinn/atimars-index.git
+          target_repo=git@github.com:Atimars-Index/atimars-index.git
+          ref=refs/heads/main
+          ssh_cmd='ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$RUNNER_TEMP/mirror-ssh/known_hosts"'
+          git init --bare work.git
+          cd work.git
+          export GIT_SSH_COMMAND="$ssh_cmd"' -i "$RUNNER_TEMP/mirror-ssh/source"'
+          git fetch --no-tags "$source_repo" "+$ref:$ref"
+          upstream=$(git rev-parse "$ref")
+
+          export GIT_SSH_COMMAND="$ssh_cmd"' -i "$RUNNER_TEMP/mirror-ssh/target"'
+          remote=$(git ls-remote --refs "$target_repo" "$ref")
+          current=${remote%%$'\t'*}
+          printf 'Source main %s\nTarget main %s\n' "$upstream" "${current:-<absent>}"
+          if [[ $current == "$upstream" ]]; then
+            echo 'Already in sync.'
+            exit 0
+          fi
+
+          options=()
+          if [[ $FORCE == true && -n $current ]]; then
+            options+=("--force-with-lease=$ref:$current")
+          fi
+          if ! git push --porcelain "${options[@]}" "$target_repo" "$ref:$ref" 2>&1 | tee push.log; then
+            if grep -Eq 'non-fast-forward|fetch first|stale info' push.log; then
+              echo '::error::Target main diverged or changed. Review both histories. For a confirmed upstream rewrite, dispatch manually with force enabled.'
+            else
+              echo '::error::Mirror push failed. Check the write key, rulesets and Git output.'
+            fi
+            exit 1
+          fi
+
+      - name: Remove deploy keys
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f -- "$RUNNER_TEMP"/mirror-ssh/{source,target,known_hosts}
