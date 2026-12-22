@@ -5,10 +5,12 @@ bot=Atimars-Index/mirror-bot
 failed=0
 fail() { printf 'FAIL %s\n' "$*" >&2; failed=1; }
 
-gh api "repos/$target" | jq -e '
-  .visibility == "public" and .has_issues == false and
-  .has_wiki == false and .has_projects == false
-' >/dev/null || fail 'Expected public target with issues, wiki and projects disabled'
+for repo in "$target" "$bot"; do
+  gh api "repos/$repo" | jq -e '
+    .visibility == "public" and .has_issues == false and
+    .has_wiki == false and .has_projects == false
+  ' >/dev/null || fail "Expected $repo to be public with issues, wiki and projects disabled"
+done
 gh api "repos/$target/actions/permissions" | jq -e '.enabled == false' >/dev/null ||
   fail 'Target Actions must be disabled'
 gh api "repos/$target/releases?per_page=1" | jq -e 'length == 0' >/dev/null ||

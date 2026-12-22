@@ -30,7 +30,11 @@ ensure_repo() {
   if "$dry"; then
     call api "repos/$repo" --jq .visibility
   elif actual=$(gh api "repos/$repo" --jq .visibility 2>&1); then
-    [[ $actual == "$visibility" ]] || die "Unexpected visibility for $repo. Stopping."
+    if [[ $repo == "$bot" && $actual == private && $visibility == public ]]; then
+      call repo edit "$repo" --visibility public --accept-visibility-change-consequences
+    elif [[ $actual != "$visibility" ]]; then
+      die "Unexpected visibility for $repo. Stopping."
+    fi
     return
   elif [[ $actual != *'HTTP 404'* ]]; then
     die "$actual"
@@ -42,7 +46,8 @@ ensure_repo "$target" public --description "$description" --disable-issues --dis
 call api -X PUT "repos/$target/actions/permissions" -F enabled=false --silent
 call api -X PATCH "repos/$target" -f description="$description" \
   -F has_issues=false -F has_wiki=false -F has_projects=false --silent
-ensure_repo "$bot" private
+ensure_repo "$bot" public --disable-issues --disable-wiki
+call api -X PATCH "repos/$bot" -F has_issues=false -F has_wiki=false -F has_projects=false --silent
 
 rulesets="repos/$target/rulesets"
 if "$dry"; then
@@ -113,5 +118,11 @@ else
   gh secret set MIRROR_DEPLOY_KEY --repo "$bot" < "$tmp/target"
 fi
 [[ $public =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+\ mirror-source-read$ ]] || die 'Invalid public key variable.'
-echo 'Ask nsguinn to add this deploy key on nsguinn/atimars-index with Allow write access unchecked.'
-printf '%s\n' "$public"
+printf 'Source public key\n%s\n' "$public"
+cat <<'STEPS'
+
+Next steps
+1. Push this repo's main branch to git@github.com:Atimars-Index/mirror-bot.git
+2. Send the public key above to nsguinn for nsguinn/atimars-index. Leave Allow write access unchecked.
+3. Once the key is installed, run gh workflow run mirror.yml --repo Atimars-Index/mirror-bot
+STEPS

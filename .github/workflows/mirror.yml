@@ -18,6 +18,8 @@ concurrency:
 
 jobs:
   mirror:
+    permissions:
+      actions: write
     runs-on: ubuntu-latest
     steps:
       - name: Prepare deploy keys and pinned GitHub hosts
@@ -50,21 +52,32 @@ jobs:
           target_repo=git@github.com:Atimars-Index/atimars-index.git
           ref=refs/heads/main
           ssh_cmd='ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$RUNNER_TEMP/mirror-ssh/known_hosts"'
-          git init --bare work.git
-          cd work.git
-          export GIT_SSH_COMMAND="$ssh_cmd"' -i "$RUNNER_TEMP/mirror-ssh/source"'
-          git fetch --no-tags "$source_repo" "+$ref:$ref"
-          upstream=$(git rev-parse "$ref")
-
-          export GIT_SSH_COMMAND="$ssh_cmd"' -i "$RUNNER_TEMP/mirror-ssh/target"'
-          remote=$(git ls-remote --refs "$target_repo" "$ref")
-          current=${remote%%$'\t'*}
-          printf 'Source main %s\nTarget main %s\n' "$upstream" "${current:-<absent>}"
+          source_ssh="$ssh_cmd"' -i "$RUNNER_TEMP/mirror-ssh/source"'
+          target_ssh="$ssh_cmd"' -i "$RUNNER_TEMP/mirror-ssh/target"'
+          source_line=$(GIT_SSH_COMMAND="$source_ssh" git ls-remote --refs "$source_repo" "$ref")
+          target_line=$(GIT_SSH_COMMAND="$target_ssh" git ls-remote --refs "$target_repo" "$ref")
+          upstream=${source_line%%$'\t'*}
+          current=${target_line%%$'\t'*}
+          printf 'Source main %s\nTarget main %s\n' "${upstream:-<absent>}" "${current:-<absent>}"
+          if [[ -z $upstream ]]; then
+            echo '::error::Source main is missing.'
+            exit 1
+          fi
           if [[ $current == "$upstream" ]]; then
             echo 'Already in sync.'
             exit 0
           fi
 
+          git init --bare work.git
+          cd work.git
+          GIT_SSH_COMMAND="$source_ssh" git fetch --no-tags "$source_repo" "+$ref:$ref"
+          fetched=$(git rev-parse "$ref")
+          if [[ $fetched != "$upstream" ]]; then
+            echo "::error::Source main changed to $fetched during fetch. Retry with fresh SHAs."
+            exit 1
+          fi
+
+          export GIT_SSH_COMMAND="$target_ssh"
           options=()
           if [[ $FORCE == true && -n $current ]]; then
             options+=("--force-with-lease=$ref:$current")
@@ -84,3 +97,13 @@ jobs:
         run: |
           set -euo pipefail
           rm -f -- "$RUNNER_TEMP"/mirror-ssh/{source,target,known_hosts}
+
+      - name: Keep the scheduled workflow enabled
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api -X PUT "repos/${{ github.repository }}/actions/workflows/mirror.yml/enable" ||
+            echo '::warning::Could not refresh the mirror workflow. Check its schedule and Actions permissions.'
