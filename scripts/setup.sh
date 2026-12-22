@@ -6,12 +6,22 @@ target=Atimars-Index/atimars-index
 bot=Atimars-Index/mirror-bot
 description="Read-only mirror of the Atimar's Index source. Changes arrive automatically from upstream."
 dry=false
-if [[ $# == 1 && $1 == --dry-run ]]; then
-  dry=true
-elif (( $# )); then
-  echo 'Usage: scripts/setup.sh [--dry-run]' >&2
+target_visibility=private
+usage() {
+  echo 'Usage: scripts/setup.sh [--dry-run] [--visibility private|public]' >&2
   exit 2
-fi
+}
+while (( $# )); do
+  case $1 in
+    --dry-run) dry=true; shift ;;
+    --visibility)
+      [[ ${2:-} == private || ${2:-} == public ]] || usage
+      target_visibility=$2
+      shift 2
+      ;;
+    *) usage ;;
+  esac
+done
 
 die() { echo "$*" >&2; exit 1; }
 call() {
@@ -30,10 +40,10 @@ ensure_repo() {
   if "$dry"; then
     call api "repos/$repo" --jq .visibility
   elif actual=$(gh api "repos/$repo" --jq .visibility 2>&1); then
-    if [[ $repo == "$bot" && $actual == private && $visibility == public ]]; then
+    if [[ $actual == private && $visibility == public ]]; then
       call repo edit "$repo" --visibility public --accept-visibility-change-consequences
     elif [[ $actual != "$visibility" ]]; then
-      die "Unexpected visibility for $repo. Stopping."
+      die "Refusing to change $repo from $actual to $visibility."
     fi
     return
   elif [[ $actual != *'HTTP 404'* ]]; then
@@ -42,25 +52,28 @@ ensure_repo() {
   call repo create "$repo" "--$visibility" "$@"
 }
 
-ensure_repo "$target" public --description "$description" --disable-issues --disable-wiki
+ensure_repo "$target" "$target_visibility" --description "$description" --disable-issues --disable-wiki
 call api -X PUT "repos/$target/actions/permissions" -F enabled=false --silent
 call api -X PATCH "repos/$target" -f description="$description" \
   -F has_issues=false -F has_wiki=false -F has_projects=false --silent
 ensure_repo "$bot" public --disable-issues --disable-wiki
 call api -X PATCH "repos/$bot" -F has_issues=false -F has_wiki=false -F has_projects=false --silent
 
-rulesets="repos/$target/rulesets"
-if "$dry"; then
-  call api --paginate "$rulesets?includes_parents=false" --jq '.[].name'
+if [[ $target_visibility == private ]]; then
+  echo 'Rulesets skipped: GitHub Free does not enforce rulesets on private repos. Re-run `scripts/setup.sh --visibility public` when going public.'
 else
-  names=$(gh api --paginate "$rulesets?includes_parents=false" --jq '.[].name')
-fi
-for kind in branch tag; do
-  name="mirror-$kind"
-  if ! "$dry" && grep -Fxq "$name" <<< "$names"; then
-    continue
+  rulesets="repos/$target/rulesets"
+  if "$dry"; then
+    call api --paginate "$rulesets?includes_parents=false" --jq '.[].name'
+  else
+    names=$(gh api --paginate "$rulesets?includes_parents=false" --jq '.[].name')
   fi
-  call api -X POST "$rulesets" --input - --silent <<JSON
+  for kind in branch tag; do
+    name="mirror-$kind"
+    if ! "$dry" && grep -Fxq "$name" <<< "$names"; then
+      continue
+    fi
+    call api -X POST "$rulesets" --input - --silent <<JSON
 {
   "name": "$name",
   "target": "$kind",
@@ -73,7 +86,8 @@ for kind in branch tag; do
   ]
 }
 JSON
-done
+  done
+fi
 
 key_list=(api --paginate "repos/$target/keys" --jq '.[] | select(.title=="mirror-target-write") | .read_only')
 secret_list=(secret list --repo "$bot" --json name --jq '.[].name')

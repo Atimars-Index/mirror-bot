@@ -1,9 +1,9 @@
 # mirror-bot
 
 Every 15 minutes this public control repo checks both main SHAs. When they
-differ, it publishes the full Git history reachable
-from `nsguinn/atimars-index` main to public `Atimars-Index/atimars-index` main.
-Confirm that history is safe to publish. The bot copies no other branches, tags,
+differ, it copies the full Git history reachable from
+`nsguinn/atimars-index` main to `Atimars-Index/atimars-index` main.
+The bot copies no other branches, tags,
 issues or releases. It never deletes stray refs. Target Actions must stay disabled
 so copied workflows cannot run.
 
@@ -14,7 +14,12 @@ GitHub keep the workflow enabled as a precaution against the 60-day inactivity
 cutoff. A failed request produces a warning. Monitor the schedule because a
 disabled workflow cannot restart itself.
 
-## Setup
+## Start with a private mirror
+
+Setup and verification default to `--visibility private` for the target.
+GitHub Free does not enforce rulesets on private repositories, so both scripts
+skip them during this phase. Restrict target write access to the bot wherever
+possible. The public bot's logs show the repository names and main SHAs.
 
 **Setup makes an existing private mirror-bot public.** Review its history
 and workflow logs for sensitive information before running setup.
@@ -23,17 +28,28 @@ and workflow logs for sensitive information before running setup.
    with `admin:org` and `repo`. Preview the fresh-install calls with
    `scripts/setup.sh --dry-run`, then run `scripts/setup.sh`. Start with an
    empty target. Setup preserves named rulesets and existing credential pairs.
-2. Check target Actions and both rulesets, then push this kit to
+2. Confirm target Actions are disabled, then push this kit to
    `git@github.com:Atimars-Index/mirror-bot.git` on the default branch `main`.
 3. Give the printed public key to nsguinn for a **read-only** source deploy key.
    Setup stores its private half as `SOURCE_DEPLOY_KEY` and saves the public
    half in the `SOURCE_PUBLIC_KEY` variable for reprinting. `MIRROR_DEPLOY_KEY`
-   holds the target write key. Only deploy keys bypass the branch and tag rules,
-   so keep this the only write key. Restrict control repo write access.
+   holds the target write key. Keep it the only write key. Restrict control repo write access.
 4. Once the key is installed, run `gh workflow run mirror.yml --repo Atimars-Index/mirror-bot`
    or select the following in the bot's Actions tab.
    **Mirror main → Run workflow** on main. Leave **force** unchecked.
    Run `scripts/verify.sh` with local SSH access to both repos after it finishes.
+
+## Make the mirror public
+
+Review all target history and refs for public release. Run
+`scripts/setup.sh --visibility public` to publish the target and create missing
+branch and tag rulesets. Publication happens before the rulesets are in place.
+Only deploy keys should bypass them. Run `scripts/verify.sh --visibility public`
+to check enforcement and sync. Setup preserves existing credentials and
+skips rulesets by name on reruns.
+
+Keep passing `--visibility public` to both scripts after publication, including
+during key rotation. Setup refuses to turn a public target private.
 
 ## Upstream rewrites
 
